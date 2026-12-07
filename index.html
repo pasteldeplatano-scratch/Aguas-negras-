@@ -55,6 +55,90 @@ const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
 const overlay=document.getElementById('overlay'),hud=document.getElementById('hud');
 let W=960,H=540,zbuf=[],running=false,level=0,world=[],player={x:1.5,y:1.5,a:0},keys={},items=[],exit={x:0,y:0},monster={x:0,y:0,active:true},collected=0,last=0,elapsed=0,bob=0,jump=0,msgTimer=0,flash=0,won=false;
 const $=id=>document.getElementById(id);
+// Sonido generado en el navegador (sin archivos externos).
+let audioCtx=null, masterGain=null, waterTimer=null, stepTimer=0, monsterCuePlayed=false;
+function initAudio(){
+ if(!audioCtx){
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC)return;
+  audioCtx=new AC();
+  masterGain=audioCtx.createGain();masterGain.gain.value=.48;masterGain.connect(audioCtx.destination);
+ }
+ if(audioCtx.state==='suspended')audioCtx.resume();
+}
+function tone(freq,when,duration,type='sine',volume=.12,endFreq=null){
+ if(!audioCtx||!masterGain)return;
+ const osc=audioCtx.createOscillator(),gain=audioCtx.createGain();
+ osc.type=type;osc.frequency.setValueAtTime(freq,when);
+ if(endFreq!==null)osc.frequency.exponentialRampToValueAtTime(Math.max(1,endFreq),when+duration);
+ gain.gain.setValueAtTime(.0001,when);gain.gain.exponentialRampToValueAtTime(volume,when+.025);
+ gain.gain.exponentialRampToValueAtTime(.0001,when+duration);
+ osc.connect(gain);gain.connect(masterGain);osc.start(when);osc.stop(when+duration+.03);
+}
+function noiseBurst(when,duration,volume=.07,cutoff=900){
+ if(!audioCtx||!masterGain)return;
+ const count=Math.max(1,Math.floor(audioCtx.sampleRate*duration));
+ const buffer=audioCtx.createBuffer(1,count,audioCtx.sampleRate),data=buffer.getChannelData(0);
+ for(let i=0;i<count;i++)data[i]=Math.random()*2-1;
+ const source=audioCtx.createBufferSource(),filter=audioCtx.createBiquadFilter(),gain=audioCtx.createGain();
+ source.buffer=buffer;filter.type='lowpass';filter.frequency.value=cutoff;
+ gain.gain.setValueAtTime(volume,when);gain.gain.exponentialRampToValueAtTime(.0001,when+duration);
+ source.connect(filter);filter.connect(gain);gain.connect(masterGain);source.start(when);source.stop(when+duration);
+}
+function playDrip(){
+ if(!audioCtx||audioCtx.state!=='running')return;
+ const t=audioCtx.currentTime;
+ tone(720,t,.12,'sine',.055,390);
+ tone(310,t+.07,.18,'sine',.035,210);
+ noiseBurst(t,.08,.018,1300);
+}
+function playStep(){
+ if(!audioCtx||audioCtx.state!=='running')return;
+ const t=audioCtx.currentTime;
+ noiseBurst(t,.095,.065,430);
+ tone(95,t,.11,'triangle',.045,58);
+}
+function playEcho(){
+ if(!audioCtx||audioCtx.state!=='running')return;
+ const t=audioCtx.currentTime;
+ tone(660,t,.34,'sine',.13,880);
+ tone(990,t+.09,.42,'sine',.09,1180);
+ tone(1320,t+.18,.48,'sine',.055,1480);
+}
+function playCreatureCue(){
+ if(!audioCtx||audioCtx.state!=='running')return;
+ const t=audioCtx.currentTime;
+ tone(115,t,.9,'sawtooth',.08,48);
+ tone(220,t+.12,.72,'triangle',.055,72);
+ noiseBurst(t,.55,.045,500);
+}
+function playVictory(){
+ if(!audioCtx||audioCtx.state!=='running')return;
+ const t=audioCtx.currentTime;
+ tone(523.25,t,.5,'sine',.12);
+ tone(659.25,t+.12,.55,'sine',.11);
+ tone(783.99,t+.24,.75,'sine',.12);
+ tone(1046.5,t+.38,.9,'sine',.1);
+}
+function playDefeat(){
+ if(!audioCtx||audioCtx.state!=='running')return;
+ const t=audioCtx.currentTime;
+ tone(220,t,.65,'triangle',.11,82);
+ tone(164.8,t+.18,.75,'sawtooth',.055,55);
+ noiseBurst(t+.08,.45,.035,360);
+}
+function startWater(){
+ initAudio();
+ if(!audioCtx||waterTimer!==null)return;
+ playDrip();
+ waterTimer=setInterval(()=>playDrip(),2100);
+}
+function stopWater(){
+ if(waterTimer!==null){clearInterval(waterTimer);waterTimer=null;}
+}
+function pauseAudio(){if(audioCtx&&audioCtx.state==='running')audioCtx.suspend();}
+function resumeAudio(){initAudio();startWater();}
+
 function resize(){W=canvas.width=Math.max(480,Math.floor(innerWidth*devicePixelRatio));H=canvas.height=Math.max(300,Math.floor(innerHeight*devicePixelRatio));}
 addEventListener('resize',resize);resize();
 function rand(seed){let x=Math.sin(seed*127.1+level*311.7)*43758.5453;return x-Math.floor(x)}
@@ -68,7 +152,7 @@ function makeMaze(n){
 }
 function distances(sx,sy){let d=Array.from({length:world.length},()=>Array(world.length).fill(999)),q=[[sx,sy]];d[sy][sx]=0;for(let i=0;i<q.length;i++){let [x,y]=q[i];for(let [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){let nx=x+dx,ny=y+dy;if(world[ny]?.[nx]===0&&d[ny][nx]===999){d[ny][nx]=d[y][x]+1;q.push([nx,ny])}}}return d}
 function startLevel(){
- const n=17;world=makeMaze(n);player={x:1.5,y:1.5,a:Math.PI*.12};collected=0;items=[];
+ const n=17;world=makeMaze(n);player={x:1.5,y:1.5,a:Math.PI*.12};collected=0;items=[];monsterCuePlayed=false;stepTimer=0;
  const d=distances(1,1),spots=[];
  for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++)if(world[y][x]===0&&d[y][x]>5)spots.push({x,y,dist:d[y][x]});
  spots.sort((a,b)=>b.dist-a.dist);
@@ -86,10 +170,10 @@ function interact(){
   if(collected>=3){level++;if(level>=10){won=true;end(true)}else{startLevel();say('LA PUERTA SE ABRE. ALGO TE SIGUE.')}}else say('LA PUERTA NO CEDE. FALTAN ECOS.');
  }else say('SOLO ESCUCHAS EL AGUA.');
 }
-function end(victory){running=false;hud.style.display='none';overlay.style.display='flex';$('panel').innerHTML=victory?
+function end(victory){running=false;stopWater();if(victory)playVictory();else playDefeat();hud.style.display='none';overlay.style.display='flex';$('panel').innerHTML=victory?
 `<div class="kicker">Expediente cerrado · 10 / 10</div><h1>NO HAY<br><span>SALIDA</span></h1><div class="subtitle">Has recorrido las diez zonas. Al salir, escuchas diez golpes desde el interior de la piscina. La instalación no estaba vacía.</div><div class="rule"></div><div class="kicker">FIN DEL JUEGO · AGUAS NEGRAS</div><button id="again">Volver a entrar</button><div class="small">Gracias por jugar. Cultura Digital 01 · Grupo 1CVP · Programación<br>Integrantes: López Jiménez Montserrat · Ortíz Díaz Abigail · Romero Del Carpio Margarita</div>`:
 `<div class="kicker">Señal perdida · Nivel ${level+1}</div><h1>TE<br><span>ENCONTRÓ</span></h1><div class="subtitle">El agua vuelve a quedarse quieta. Pero algo se mueve debajo de la superficie...</div><button id="again">Intentar de nuevo</button><div class="small">No te rindas. Cada intento te acerca a la salida.</div>`;
-$('again').onclick=()=>{level=0;startLevel();overlay.style.display='none';hud.style.display='block';running=true;last=performance.now();requestAnimationFrame(loop)};
+$('again').onclick=()=>{level=0;startLevel();resumeAudio();overlay.style.display='none';hud.style.display='block';running=true;last=performance.now();requestAnimationFrame(loop)};
 }
 function update(dt){
  let speed=(keys.shift?3.4:2.35+level*.045)*dt,turn=2.0*dt;
@@ -97,15 +181,15 @@ function update(dt){
  let f=(keys.w||keys.arrowup?1:0)-(keys.s||keys.arrowdown?1:0);
  let side=(keys.d?1:0)-(keys.a?1:0);
  if(keys.arrowleft)player.a-=turn;if(keys.arrowright)player.a+=turn;
- if(f||side){let mag=Math.hypot(f,side)||1;let dx=(Math.cos(player.a)*f+Math.cos(player.a+Math.PI/2)*side)/mag*speed;let dy=(Math.sin(player.a)*f+Math.sin(player.a+Math.PI/2)*side)/mag*speed;move(dx,dy);bob+=dt*11}
+ if(f||side){let mag=Math.hypot(f,side)||1;let dx=(Math.cos(player.a)*f+Math.cos(player.a+Math.PI/2)*side)/mag*speed;let dy=(Math.sin(player.a)*f+Math.sin(player.a+Math.PI/2)*side)/mag*speed;move(dx,dy);bob+=dt*11;stepTimer+=dt;if(stepTimer>=.38){playStep();stepTimer=0}}else{stepTimer=0}
  if(keys[' ']&&jump<=0)jump=.42;
  if(jump>0)jump-=dt;
- for(let it of items)if(!it.got&&Math.hypot(player.x-it.x,player.y-it.y)<.52){it.got=true;collected++;$('itemsLabel').textContent=`ECO: ${collected} / 3`;say('ECO RECUPERADO. NO MIRES EL AGUA.');flash=.18}
+ for(let it of items)if(!it.got&&Math.hypot(player.x-it.x,player.y-it.y)<.52){it.got=true;collected++;playEcho();$('itemsLabel').textContent=`ECO: ${collected} / 3`;say('ECO RECUPERADO. NO MIRES EL AGUA.');flash=.18}
  if(collected===3)$('objective').textContent='LOS 3 ECOS ESTÁN CONTIGO. ENCUENTRA LA PUERTA.';
  if(monster.active){
   monster.stun-=dt;
   let dx=player.x-monster.x,dy=player.y-monster.y,dist=Math.hypot(dx,dy);
-  if(dist<.58){end(false);return}
+  if(dist<7&&!monsterCuePlayed){monsterCuePlayed=true;playCreatureCue()}if(dist<.58){end(false);return}
   if(monster.stun<=0&&dist<9){let step=(.48+level*.055)*dt;let mx=dx/(dist||1)*step,my=dy/(dist||1)*step;if(!wall(monster.x+mx,monster.y))monster.x+=mx;if(!wall(monster.x,monster.y+my))monster.y+=my}
  }
  if(msgTimer>0){msgTimer-=dt;if(msgTimer<=0)$('message').textContent=''}
@@ -157,8 +241,8 @@ function render(){
  ctx.fillStyle='#b6ffff55';ctx.fillRect(W/2-35,18,70,1);ctx.fillRect(W/2,14,1,8);
 }
 function loop(t){if(!running)return;let dt=Math.min(.04,(t-last)/1000||0);last=t;elapsed+=dt;update(dt);if(!running)return;render();requestAnimationFrame(loop)}
-$('start').onclick=()=>{overlay.style.display='none';hud.style.display='block';running=true;last=performance.now();requestAnimationFrame(loop)};
-addEventListener('keydown',e=>{let k=e.key.toLowerCase();keys[k]=true;if([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k))e.preventDefault();if(k==='e'&&running)interact();if(k==='escape'&&running){running=false;overlay.style.display='flex';hud.style.display='none';$('panel').innerHTML='<div class="kicker">Pausa</div><h1>EL AGUA<br><span>ESCUCHA</span></h1><div class="subtitle">Tu recorrido está pausado.</div><button id="resume">Continuar</button>';$('resume').onclick=()=>{overlay.style.display='none';hud.style.display='block';running=true;last=performance.now();requestAnimationFrame(loop)}}});
+$('start').onclick=()=>{resumeAudio();overlay.style.display='none';hud.style.display='block';running=true;last=performance.now();requestAnimationFrame(loop)};
+addEventListener('keydown',e=>{let k=e.key.toLowerCase();keys[k]=true;if([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k))e.preventDefault();if(k==='e'&&running)interact();if(k==='escape'&&running){running=false;pauseAudio();overlay.style.display='flex';hud.style.display='none';$('panel').innerHTML='<div class="kicker">Pausa</div><h1>EL AGUA<br><span>ESCUCHA</span></h1><div class="subtitle">Tu recorrido está pausado.</div><button id="resume">Continuar</button>';$('resume').onclick=()=>{resumeAudio();overlay.style.display='none';hud.style.display='block';running=true;last=performance.now();requestAnimationFrame(loop)}}});
 addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
 document.querySelectorAll('[data-key]').forEach(b=>{let k=b.dataset.key;b.addEventListener('pointerdown',e=>{e.preventDefault();keys[k]=true});['pointerup','pointerleave','pointercancel'].forEach(ev=>b.addEventListener(ev,()=>keys[k]=false))});
 canvas.addEventListener('click',()=>{if(running)interact()});
